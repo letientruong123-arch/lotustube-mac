@@ -1,0 +1,73 @@
+name: Build LOTUSTUBE macOS App, DMG & PKG
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: AppleSilicon-arm64
+            runner: macos-latest
+            arch: arm64
+            optional: false
+          - label: Intel-x86_64
+            runner: macos-15-intel
+            arch: x86_64
+            optional: true
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.optional }}
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install macOS dependencies
+        run: |
+          python3 -m pip install --upgrade pip wheel
+          python3 -m pip install -r requirements-mac.txt
+
+      - name: Build LOTUSTUBE.app
+        env:
+          LOTUSTUBE_ARCH: ${{ matrix.arch }}
+        run: python3 build_mac.py
+
+      - name: Verify bundled UI, Assets & FastAPI backend
+        run: |
+          test -f dist/LOTUSTUBE.app/Contents/MacOS/LOTUSTUBE
+          test -f dist/LOTUSTUBE.app/Contents/Resources/lotustube.icns
+          test -d dist/LOTUSTUBE.app/Contents/Frameworks/ui || test -d dist/LOTUSTUBE.app/Contents/Resources/ui
+          python3 - <<'PY'
+          from fastapi.testclient import TestClient
+          from backend.server import app
+          with TestClient(app) as client:
+              r = client.get('/api/bootstrap')
+              assert r.status_code == 200 and r.json()['app'] == 'LOTUSTUBE'
+              print('Backend bootstrap verified:', r.json()['app'], r.json()['version'])
+          PY
+
+      - name: Sign & Package .app.zip, .dmg and .pkg
+        run: |
+          chmod +x scripts/package_mac.sh
+          bash scripts/package_mac.sh dist/LOTUSTUBE.app dist
+
+      - name: Upload macOS Artifacts (.app.zip, .dmg, .pkg)
+        uses: actions/upload-artifact@v4
+        with:
+          name: LOTUSTUBE-macOS-${{ matrix.label }}
+          path: |
+            dist/*.app.zip
+            dist/*.dmg
+            dist/*.pkg
+          if-no-files-found: error
